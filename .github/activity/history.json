@@ -1,11 +1,15 @@
 {
   "version": 1,
   "startedMonth": "2026-11",
-  "updatedAt": "2026-11-30T15:39:03.697529Z",
+  "updatedAt": "2026-12-07T15:36:19.271120Z",
   "points": [
     {
       "month": "2026-11",
-      "reports": 7
+      "reports": 9
+    },
+    {
+      "month": "2026-12",
+      "reports": 1
     }
   ]
 }

@@ -8,7 +8,7 @@
 ### Private meeting audio, with answers on your phone.
 
 <!-- activity-badge:start -->
-[![Active Users](https://counterapi.com/counter.svg?ns=patermars-hyprly&action=monthly-connected&key=2026-11&readOnly=true&label=Active+Users&color=ff686f&style=flat "Estimated monthly active installations (2026-11 UTC)")](#active-users)<!-- activity-badge:end -->
+[![Active Users](https://counterapi.com/counter.svg?ns=patermars-hyprly&action=monthly-connected&key=2026-12&readOnly=true&label=Active+Users&color=ff686f&style=flat "Estimated monthly active installations (2026-12 UTC)")](#active-users)<!-- activity-badge:end -->
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 </div>
