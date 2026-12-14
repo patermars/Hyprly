@@ -1,11 +1,11 @@
 {
   "version": 1,
   "repository": "patermars/Hyprly",
-  "updatedAt": "2026-12-07T15:36:20.534Z",
+  "updatedAt": "2026-12-14T21:02:59.965Z",
   "backfilledAt": "",
   "totals": {
     "downloads": 0,
-    "clones": 808
+    "clones": 864
   },
   "assets": {},
   "traffic": {
@@ -281,6 +281,34 @@
       "2026-12-06": {
         "count": 0,
         "uniques": 0
+      },
+      "2026-12-07": {
+        "count": 18,
+        "uniques": 9
+      },
+      "2026-12-08": {
+        "count": 31,
+        "uniques": 10
+      },
+      "2026-12-09": {
+        "count": 1,
+        "uniques": 1
+      },
+      "2026-12-10": {
+        "count": 2,
+        "uniques": 2
+      },
+      "2026-12-11": {
+        "count": 1,
+        "uniques": 1
+      },
+      "2026-12-12": {
+        "count": 1,
+        "uniques": 1
+      },
+      "2026-12-13": {
+        "count": 2,
+        "uniques": 2
       }
     }
   },
@@ -766,7 +794,56 @@
       "stars": 0,
       "forks": 0,
       "downloads": 0,
-      "clones": 808
+      "clones": 826
+    },
+    {
+      "date": "2026-12-08",
+      "stars": null,
+      "forks": null,
+      "downloads": null,
+      "clones": 857
+    },
+    {
+      "date": "2026-12-09",
+      "stars": null,
+      "forks": null,
+      "downloads": null,
+      "clones": 858
+    },
+    {
+      "date": "2026-12-10",
+      "stars": null,
+      "forks": null,
+      "downloads": null,
+      "clones": 860
+    },
+    {
+      "date": "2026-12-11",
+      "stars": null,
+      "forks": null,
+      "downloads": null,
+      "clones": 861
+    },
+    {
+      "date": "2026-12-12",
+      "stars": null,
+      "forks": null,
+      "downloads": null,
+      "clones": 862
+    },
+    {
+      "date": "2026-12-13",
+      "stars": null,
+      "forks": null,
+      "downloads": null,
+      "clones": 864
+    },
+    {
+      "date": "2026-12-14",
+      "stars": 0,
+      "forks": 0,
+      "downloads": 0,
+      "clones": 864
     }
   ]
 }
