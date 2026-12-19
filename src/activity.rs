@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File, OpenOptions},
-    io::Write,
+    io::{Read, Write},
     os::{
         fd::AsRawFd,
         unix::fs::{OpenOptionsExt, PermissionsExt},
@@ -14,9 +14,8 @@ use std::{
 };
 use time::OffsetDateTime;
 
-const BASE: &str = "https://counterapi.com";
-const NAMESPACE: &str = "patermars-hyprly";
-const ACTION: &str = "monthly-connected";
+const BASE: &str = "https://api.counterapi.dev";
+const WORKSPACE: &str = "patermars-hyprly";
 const RETRY_SECONDS: i64 = 3600;
 
 pub struct Reporter(Sender<(bool, OffsetDateTime)>);
@@ -224,11 +223,15 @@ fn tick(
         ledger.save(root)?;
     }
     observed.clear();
-    // One request per tick limits bursts when delivering older pending months.
+    // Each counter spends one month collecting reports, one accepting retries,
+    // and one idle so the weekly chart can sample it before reuse.
+    let at = OffsetDateTime::from_unix_timestamp(now)?;
+    let current = month(at);
+    let previous = month(at - time::Duration::days(i64::from(at.day())));
     let due = ledger
         .pending
         .iter()
-        .find(|(_, retry)| **retry <= now)
+        .find(|(m, retry)| **retry <= now && (**m == current || **m == previous))
         .map(|(m, _)| m.clone());
     if let Some(m) = due {
         ledger
@@ -244,20 +247,34 @@ fn tick(
 }
 
 #[derive(Deserialize)]
-struct Counter {
-    value: u64,
-    ns: String,
-    action: String,
-    key: String,
+struct CounterResponse {
+    code: String,
+    data: Counter,
 }
 
-async fn send(client: &reqwest::Client, base: &str, month: &str) -> Result<()> {
+#[derive(Deserialize)]
+struct Counter {
+    workspace_slug: String,
+    slug: String,
+    up_count: u64,
+}
+
+fn counter_slug(month: &str) -> Result<String> {
     if !valid_month(month) {
         bail!("invalid report month");
     }
-    // Counting is the API default. Reserve readOnly=true for viewing statistics.
-    // The returned value may lag behind the accepted write.
-    let url = format!("{base}/api/{NAMESPACE}/{ACTION}/{month}");
+    let number = month[5..].parse::<u8>()?;
+    Ok(format!("monthly-connected-{}", (number - 1) % 3 + 1))
+}
+
+async fn send(client: &reqwest::Client, base: &str, month: &str) -> Result<()> {
+    let slug = counter_slug(month)?;
+    // Even /up is a cacheable GET. Give each request a fresh, unpersisted
+    // value so one installation cannot receive another's cached success.
+    let mut random = [0; 8];
+    File::open("/dev/urandom")?.read_exact(&mut random)?;
+    let request = u64::from_ne_bytes(random);
+    let url = format!("{base}/v2/{WORKSPACE}/{slug}/up?request={request}");
     let mut response = client.get(url).send().await?.error_for_status()?;
     if !response.status().is_success() {
         bail!("unexpected counter redirect");
@@ -269,11 +286,16 @@ async fn send(client: &reqwest::Client, base: &str, month: &str) -> Result<()> {
         }
         body.extend_from_slice(&chunk);
     }
-    let counter: Counter = serde_json::from_slice(&body).context("invalid counter response")?;
-    if counter.ns != NAMESPACE || counter.action != ACTION || counter.key != month {
+    let counter: CounterResponse =
+        serde_json::from_slice(&body).context("invalid counter response")?;
+    if counter.code != "200"
+        || counter.data.workspace_slug != WORKSPACE
+        || counter.data.slug != slug
+    {
         bail!("counter response identity mismatch");
     }
-    let _ = counter.value;
+    // CounterAPI buffers increments, so even zero can be a valid acknowledgement.
+    let _ = counter.data.up_count;
     Ok(())
 }
 
@@ -282,6 +304,8 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    const DEC_1: i64 = 1_796_083_200; // 2026-12-01 00:00 UTC
 
     struct Temp(PathBuf);
     impl Temp {
@@ -309,7 +333,7 @@ mod tests {
         let root = Temp::new();
         let mut sent = Vec::new();
         for m in ["2026-11", "2026-11", "2026-12", "2026-11"] {
-            tick(&root.0, &mut observed(m), 100, |m| {
+            tick(&root.0, &mut observed(m), DEC_1, |m| {
                 sent.push(m.to_owned());
                 Ok(())
             })
@@ -327,9 +351,34 @@ mod tests {
     }
 
     #[test]
+    fn quarterly_reuse_does_not_send_expired_or_completed_months() {
+        let root = Temp::new();
+        let jan_1 = DEC_1 + 31 * 86400;
+        // An existing installation already reported December to the old service.
+        let mut ledger = Ledger::default();
+        ledger.completed.insert("2026-12".into());
+        ledger.pending.insert("2026-10".into(), 0);
+        ledger.pending.insert("2026-11".into(), 0);
+        fs::create_dir_all(&root.0).unwrap();
+        ledger.save(&root.0).unwrap();
+        let mut sent = Vec::new();
+        let mut pending = BTreeSet::from(["2026-12".into(), "2027-01".into()]);
+        tick(&root.0, &mut pending, jan_1, |m| {
+            sent.push(m.to_owned());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(sent, ["2027-01"]);
+        assert_eq!(counter_slug("2027-01").unwrap(), "monthly-connected-1");
+        assert_eq!(counter_slug("2027-04").unwrap(), "monthly-connected-1");
+        assert_eq!(counter_slug("2026-12").unwrap(), "monthly-connected-3");
+        assert!(counter_slug("2027-00").is_err());
+    }
+
+    #[test]
     fn no_connection_creates_no_report() {
         let root = Temp::new();
-        tick(&root.0, &mut BTreeSet::new(), 100, |_| {
+        tick(&root.0, &mut BTreeSet::new(), DEC_1, |_| {
             panic!("unconnected launch reported")
         })
         .unwrap();
@@ -338,14 +387,17 @@ mod tests {
     #[test]
     fn failures_are_persisted_throttled_and_delivered_after_restart() {
         let root = Temp::new();
-        assert!(tick(&root.0, &mut observed("2026-11"), 100, |_| bail!("offline")).is_err());
+        assert!(tick(&root.0, &mut observed("2026-11"), DEC_1, |_| bail!(
+            "offline"
+        ))
+        .is_err());
         assert!(!Ledger::load(&root.0).unwrap().completed.contains("2026-11"));
-        tick(&root.0, &mut observed("2026-11"), 3699, |_| {
+        tick(&root.0, &mut observed("2026-11"), DEC_1 + 3599, |_| {
             panic!("retried early")
         })
         .unwrap();
         let mut sent = Vec::new();
-        tick(&root.0, &mut BTreeSet::new(), 3700, |m| {
+        tick(&root.0, &mut BTreeSet::new(), DEC_1 + 3600, |m| {
             sent.push(m.to_owned());
             Ok(())
         })
@@ -358,10 +410,10 @@ mod tests {
         let root = Temp::new();
         let guard = lock(&root.0).unwrap().unwrap();
         let mut pending = observed("2026-11");
-        tick(&root.0, &mut pending, 100, |_| panic!("concurrent write")).unwrap();
+        tick(&root.0, &mut pending, DEC_1, |_| panic!("concurrent write")).unwrap();
         assert!(!pending.is_empty());
         drop(guard);
-        tick(&root.0, &mut pending, 100, |_| Ok(())).unwrap();
+        tick(&root.0, &mut pending, DEC_1, |_| Ok(())).unwrap();
         assert!(pending.is_empty());
     }
 
@@ -370,13 +422,13 @@ mod tests {
         let root = Temp::new();
         fs::create_dir_all(&root.0).unwrap();
         fs::write(root.0.join("activity.json"), "broken").unwrap();
-        assert!(tick(&root.0, &mut observed("2026-11"), 100, |_| panic!(
+        assert!(tick(&root.0, &mut observed("2026-11"), DEC_1, |_| panic!(
             "corrupt state reported"
         ))
         .is_err());
         let blocked = root.0.join("file");
         fs::write(&blocked, "not a directory").unwrap();
-        assert!(tick(&blocked, &mut observed("2026-11"), 100, |_| panic!(
+        assert!(tick(&blocked, &mut observed("2026-11"), DEC_1, |_| panic!(
             "unavailable state reported"
         ))
         .is_err());
@@ -435,9 +487,15 @@ mod tests {
             let mut request = [0; 4096];
             let n = stream.read(&mut request).await.unwrap();
             let request = String::from_utf8_lossy(&request[..n]);
-            assert!(
-                request.starts_with("GET /api/patermars-hyprly/monthly-connected/2026-11 HTTP/1.1")
-            );
+            let nonce = request
+                .lines()
+                .next()
+                .unwrap()
+                .strip_prefix("GET /v2/patermars-hyprly/monthly-connected-2/up?request=")
+                .unwrap()
+                .strip_suffix(" HTTP/1.1")
+                .unwrap();
+            assert!(nonce.parse::<u64>().is_ok());
             assert!(!request.to_ascii_lowercase().contains("authorization:"));
             tokio::time::sleep(delay).await;
             let _ = stream.write_all(response.as_bytes()).await;
@@ -455,12 +513,22 @@ mod tests {
         for (status, body, success) in [
             (
                 "200 OK",
-                r#"{"value":1,"ns":"patermars-hyprly","action":"monthly-connected","key":"2026-11"}"#,
+                r#"{"code":"200","data":{"up_count":0,"workspace_slug":"patermars-hyprly","slug":"monthly-connected-2"}}"#,
                 true,
             ),
             (
                 "200 OK",
-                r#"{"value":1,"ns":"other","action":"monthly-connected","key":"2026-11"}"#,
+                r#"{"code":"200","data":{"up_count":1,"workspace_slug":"other","slug":"monthly-connected-2"}}"#,
+                false,
+            ),
+            (
+                "200 OK",
+                r#"{"code":"200","data":{"up_count":1,"workspace_slug":"patermars-hyprly","slug":"monthly-connected-1"}}"#,
+                false,
+            ),
+            (
+                "200 OK",
+                r#"{"code":"404","data":{"up_count":1,"workspace_slug":"patermars-hyprly","slug":"monthly-connected-2"}}"#,
                 false,
             ),
             ("200 OK", "<html>error</html>", false),

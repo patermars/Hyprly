@@ -1,7 +1,12 @@
 {
-  "version": 1,
+  "version": 2,
   "startedMonth": "2026-11",
-  "updatedAt": "2026-12-07T15:36:19.271120Z",
+  "updatedAt": "2026-12-19T00:02:45.334427Z",
+  "counterTotals": {
+    "monthly-connected-1": 0,
+    "monthly-connected-2": 0,
+    "monthly-connected-3": 0
+  },
   "points": [
     {
       "month": "2026-11",

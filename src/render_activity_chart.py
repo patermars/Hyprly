@@ -1,23 +1,21 @@
 #!/usr/bin/env python3
-"""Refresh read-only monthly counters and render the README activity chart."""
+"""Refresh read-only monthly counters and render the README activity chart and badge."""
 
 from datetime import datetime, timezone
 from html import escape
+from http.client import HTTPException
 import json
 import math
 from pathlib import Path
 import sys
 from urllib.request import Request, urlopen
-from urllib.parse import urlencode
 
 ROOT = Path(__file__).resolve().parent.parent
 HISTORY = ROOT / ".github/activity/history.json"
 OUTPUT = ROOT / "assets/count.svg"
 README = ROOT / "README.md"
-NAMESPACE = "patermars-hyprly"
-ACTION = "monthly-connected"
-LINK_START = "<!-- activity-counter:start -->"
-LINK_END = "<!-- activity-counter:end -->"
+WORKSPACE = "patermars-hyprly"
+COUNTERS = ("monthly-connected-1", "monthly-connected-2", "monthly-connected-3")
 BADGE_START = "<!-- activity-badge:start -->"
 BADGE_END = "<!-- activity-badge:end -->"
 
@@ -32,61 +30,84 @@ def months_since(start, now):
         year, month = (year + 1, 1) if month == 12 else (year, month + 1)
 
 
-def counter_url(month):
-    # Never omit this flag: the default endpoint operation increments the counter.
-    return f"https://counterapi.com/api/{NAMESPACE}/{ACTION}/{month}?readOnly=true"
+def updated_date(history):
+    stamp = history.get("updatedAt")
+    if not stamp:
+        return ""
+    return datetime.fromisoformat(stamp.replace("Z", "+00:00")).strftime("%b %-d, %Y")
 
 
-def update_counter_link(text, now):
-    # The README owner may remove this optional section during documentation cleanup.
-    if LINK_START not in text and LINK_END not in text:
-        return text
-    month = now.strftime("%Y-%m")
-    start = text.index(LINK_START) + len(LINK_START)
-    end = text.index(LINK_END, start)
-    link = f"[View the count for {month} (UTC)]({counter_url(month)})"
-    return text[:start] + "\n" + link + "\n" + text[end:]
-
-
-def update_activity_badge(text, now):
+def update_activity_badge(text, history):
     if BADGE_START not in text and BADGE_END not in text:
         return text
-    month = now.strftime("%Y-%m")
-    query = urlencode({
-        "ns": NAMESPACE, "action": ACTION, "key": month, "readOnly": "true",
-        "label": "Active Users", "color": "ff686f", "style": "flat",
-    })
-    badge = (f'[![Active Users](https://counterapi.com/counter.svg?{query} '
-             f'"Estimated monthly active installations ({month} UTC)")](#active-users)')
+    count = history["points"][-1]["reports"] if history["points"] else "unavailable"
+    url = f"https://img.shields.io/badge/Active%20Users-{count}-ff686f"
+    badge = f"[![Active Users]({url})](#active-users)"
     start = text.index(BADGE_START) + len(BADGE_START)
     end = text.index(BADGE_END, start)
     return text[:start] + "\n" + badge + text[end:]
 
 
-def fetch_count(month):
-    request = Request(counter_url(month), headers={
-        "User-Agent": "Hyprly-Stats/1", "Accept": "application/json",
+def fetch_count(slug):
+    # Only the desktop reporter may call /up. The base v2 path is read-only.
+    if slug not in COUNTERS:
+        raise ValueError("Unknown activity counter")
+    # The public CDN caches even 404s for four hours. Keep the workflow's
+    # cache separate from other visitors, especially around month rollover.
+    url = f"https://api.counterapi.dev/v2/{WORKSPACE}/{slug}?source=hyprly"
+    request = Request(url, headers={
+        "User-Agent": "Hyprly-Stats/2", "Accept": "application/json",
     })
-    with urlopen(request, timeout=8) as response:
-        body = response.read(8193)
+    try:
+        with urlopen(request, timeout=8) as response:
+            body = response.read(8193)
+    except (OSError, HTTPException) as error:
+        raise OSError(f"{slug}: {error}") from error
     if len(body) > 8192:
         raise ValueError("Counter response too large")
-    data = json.loads(body)
-    if (data.get("ns"), data.get("action"), data.get("key")) != (NAMESPACE, ACTION, month):
-        raise ValueError("Counter identity mismatch")
-    value = data.get("value")
+    result = json.loads(body)
+    if not isinstance(result, dict) or result.get("code") != "200":
+        raise ValueError(f"Invalid response for {slug}")
+    data = result.get("data")
+    if (not isinstance(data, dict) or data.get("workspace_slug") != WORKSPACE
+            or data.get("slug") != slug):
+        raise ValueError(f"Counter identity mismatch for {slug}")
+    value = data.get("up_count")
     if type(value) is not int or value < 0:
-        raise ValueError("Invalid counter value")
+        raise ValueError(f"Invalid counter value for {slug}")
     return value
 
 
 def refresh(history, now, fetch=fetch_count):
-    # Refresh older months too: delayed app reports can revise their totals.
-    # Build the complete snapshot before replacing any previously collected data.
-    points = [{"month": m, "reports": fetch(m)}
-              for m in months_since(history["startedMonth"], now)]
-    return {"version": 1, "startedMonth": history["startedMonth"],
-            "updatedAt": now.isoformat().replace("+00:00", "Z"), "points": points}
+    # Version 1 contains the old provider's reports. The new counters started
+    # at zero. Keep the old counts and add only increments since the last read.
+    if history["version"] == 1:
+        previous = dict.fromkeys(COUNTERS, 0)
+    elif history["version"] == 2:
+        previous = history["counterTotals"]
+    else:
+        raise ValueError("Unknown activity history version")
+    totals = {slug: fetch(slug) for slug in COUNTERS}
+    for slug, total in totals.items():
+        if total < previous[slug]:
+            raise ValueError(f"{slug} decreased, check for a reset or stale response")
+
+    # Match src/activity.rs. The previous month accepts delayed reports and
+    # the month before it is idle, allowing a final read before reuse.
+    reports = {p["month"]: p["reports"] for p in history["points"]}
+    months = list(months_since(history["startedMonth"], now))
+    if not months or (reports and max(reports) > months[-1]):
+        raise ValueError("Activity history extends beyond the current month")
+    for month in months[-len(COUNTERS):]:
+        slug = COUNTERS[(int(month[5:]) - 1) % len(COUNTERS)]
+        reports[month] = reports.get(month, 0) + totals[slug] - previous[slug]
+    return {
+        "version": 2,
+        "startedMonth": history["startedMonth"],
+        "updatedAt": now.isoformat().replace("+00:00", "Z"),
+        "counterTotals": totals,
+        "points": [{"month": m, "reports": reports[m]} for m in sorted(reports)],
+    }
 
 
 def render(history, now):
@@ -131,8 +152,8 @@ def render(history, now):
         '<text x="422" y="274" text-anchor="middle" font-size="14">Month</text>',
         '<text x="18" y="122" transform="rotate(-90 18 122)" text-anchor="middle" font-size="14">Active User Count</text>',
     ])
-    stamp = history.get("updatedAt")
-    updated = "" if not stamp else "Updated on " + datetime.fromisoformat(stamp.replace("Z", "+00:00")).strftime("%b %-d, %Y")
+    date = updated_date(history)
+    updated = "Updated on " + date if date else ""
     parts.append(f'<text x="62" y="289" fill="#a1a1aa" font-size="10">{escape(updated)}</text>')
     parts.append("</g></svg>\n")
     return "\n".join(parts)
@@ -143,16 +164,16 @@ def main():
     history = json.loads(HISTORY.read_text(encoding="utf-8"))
     try:
         fresh = refresh(history, now)
-    except (OSError, ValueError, KeyError, TypeError) as error:
+    except (OSError, HTTPException, ValueError, KeyError, TypeError) as error:
         # An unavailable provider must not erase history or invent zero counts.
-        print(f"Activity refresh deferred; preserving previous data: {error}", file=sys.stderr)
+        print(f"::warning::CounterAPI refresh deferred, preserving previous data: {error}", file=sys.stderr)
     else:
         HISTORY.write_text(json.dumps(fresh, indent=2) + "\n", encoding="utf-8")
         history = fresh
     OUTPUT.write_text(render(history, now), encoding="utf-8")
-    # Keep the public link current even when a provider outage defers the chart refresh.
+    # Both images display the same verified snapshot, including during outages.
     old_readme = README.read_text(encoding="utf-8")
-    new_readme = update_activity_badge(update_counter_link(old_readme, now), now)
+    new_readme = update_activity_badge(old_readme, history)
     if new_readme != old_readme:
         README.write_text(new_readme, encoding="utf-8")
 
